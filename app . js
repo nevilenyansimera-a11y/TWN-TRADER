@@ -1,154 +1,321 @@
 
-const ENDPOINT = "wss://api.derivws.com/trading/v1/options/ws/public";
+const APP_ID = 1089;
+const SOCKET_URL =
+  `wss://ws.derivws.com/websockets/v3?app_id=${APP_ID}`;
 
-const targets = [
-  { label: "Volatility 10 Index", aliases: ["volatility 10 index", "volatility 10"] },
-  { label: "Volatility 25 Index", aliases: ["volatility 25 index", "volatility 25"] },
-  { label: "Volatility 50 Index", aliases: ["volatility 50 index", "volatility 50"] },
-  { label: "Volatility 75 Index", aliases: ["volatility 75 index", "volatility 75"] },
-  { label: "Volatility 100 Index", aliases: ["volatility 100 index", "volatility 100"] }
+const MARKETS = [
+  { symbol: "R_10", name: "Volatility 10" },
+  { symbol: "R_25", name: "Volatility 25" },
+  { symbol: "R_50", name: "Volatility 50" },
+  { symbol: "R_75", name: "Volatility 75" },
+  { symbol: "R_100", name: "Volatility 100" }
 ];
 
-const marketRoot = document.getElementById("markets");
-const connection = document.getElementById("connection");
-const cards = new Map();
+const marketState = {};
+const signalHistory = [];
+const positionHistory = [];
 
-function setConnection(message, color = "#f4bd58") {
-  connection.innerHTML =
-    `<span class="dot" style="background:${color}"></span>${message}`;
-}
+let socket = null;
+let reconnectTimer = null;
 
-targets.forEach(target => {
-  const card = document.createElement("article");
-  card.className = "market-card";
-  card.innerHTML = `
-    <strong>${target.label}</strong>
-    <small class="symbol">Discovering symbol...</small>
-    <div class="price">—</div>
-    <span class="market-status">Waiting for feed</span>
-  `;
-  marketRoot.appendChild(card);
-  cards.set(target.label, { card, target, symbol: null });
+MARKETS.forEach(market => {
+  marketState[market.symbol] = {
+    candle: null,
+    previous: null,
+    price: null,
+    signalsToday: 0,
+    day: new Date().toISOString().slice(0, 10),
+    pendingLegs: 0,
+    activePosition: null
+  };
 });
 
-let ws;
-let retryTimer;
+function setStatus(message) {
+  const el = document.getElementById("connection");
+  if (el) el.textContent = message;
+}
 
 function connect() {
-  clearTimeout(retryTimer);
-  setConnection("Connecting to Deriv...");
+  clearTimeout(reconnectTimer);
+  setStatus("Connecting to Deriv market data...");
 
-  try {
-    ws = new WebSocket(ENDPOINT);
-  } catch (error) {
-    setConnection("Connection unavailable", "#ff7777");
-    retryTimer = setTimeout(connect, 5000);
-    return;
-  }
+  socket = new WebSocket(SOCKET_URL);
 
-  ws.onopen = () => {
-    setConnection("Connected · discovering markets", "#32d296");
-    ws.send(JSON.stringify({
-      active_symbols: "brief",
-      req_id: 1
-    }));
+  socket.onopen = () => {
+    setStatus("Connected. Subscribing to markets...");
+    MARKETS.forEach(market => {
+      socket.send(JSON.stringify({
+        ticks: market.symbol,
+        subscribe: 1
+      }));
+    });
   };
 
-  ws.onmessage = event => {
+  socket.onmessage = event => {
     let data;
 
     try {
       data = JSON.parse(event.data);
-    } catch {
+    } catch (error) {
       return;
     }
 
     if (data.error) {
-      setConnection("API error: " + data.error.message, "#ff7777");
+      setStatus("Market error: " + data.error.message);
       return;
     }
 
-    if (
-      data.msg_type === "active_symbols" &&
-      Array.isArray(data.active_symbols)
-    ) {
-      const symbols = data.active_symbols;
-
-      for (const entry of cards.values()) {
-        const found = symbols.find(item => {
-          const name = String(
-            item.display_name || item.market_display_name || ""
-          ).toLowerCase();
-
-          return entry.target.aliases.some(alias => name === alias);
-        });
-
-        if (!found) {
-          entry.card.querySelector(".symbol").textContent =
-            "Symbol not found in API response";
-          entry.card.querySelector(".market-status").textContent =
-            "Check available market names";
-          continue;
-        }
-
-        entry.symbol = found;
-
-        entry.card.querySelector(".symbol").textContent =
-          "API symbol: " + found.symbol;
-
-        entry.card.querySelector(".market-status").textContent =
-          "Subscribing...";
-
-        ws.send(JSON.stringify({
-          ticks: found.symbol,
-          subscribe: 1
-        }));
-      }
-    }
-
-    if (data.msg_type === "tick" && data.tick) {
-      for (const entry of cards.values()) {
-        if (entry.symbol?.symbol === data.tick.symbol) {
-          const quote = Number(data.tick.quote);
-
-          entry.card.querySelector(".price").textContent =
-            Number.isFinite(quote)
-              ? quote.toLocaleString(undefined, {
-                  maximumFractionDigits:
-                    entry.symbol.display_decimals ?? 5
-                })
-              : "—";
-
-          entry.card.querySelector(".market-status").textContent =
-            "Live · " +
-            new Date(Number(data.tick.epoch) * 1000).toLocaleTimeString();
-        }
-      }
-
-      setConnection("Live public market feed", "#32d296");
+    if (data.tick) {
+      handleTick(data.tick);
     }
   };
 
-  ws.onerror = () => {
-    setConnection("Connection error · retrying", "#ff7777");
+  socket.onerror = () => {
+    setStatus("Connection error. Retrying...");
   };
 
-  ws.onclose = () => {
-    setConnection("Disconnected · reconnecting");
-    retryTimer = setTimeout(connect, 4000);
+  socket.onclose = () => {
+    setStatus("Disconnected. Reconnecting...");
+    reconnectTimer = setTimeout(connect, 5000);
   };
 }
 
-// Stake configuration only; no orders are placed.
-document.getElementById("stakeMode").addEventListener("change", event => {
-  const percentage = event.target.value === "Percentage of balance";
+function handleTick(tick) {
+  const symbol = tick.symbol;
+  const state = marketState[symbol];
 
-  document.getElementById("riskPct").disabled = !percentage;
-  document.getElementById("fixedStake").disabled = percentage;
+  if (!state) return;
+
+  const price = Number(tick.quote);
+  const epoch = Number(tick.epoch);
+
+  if (!Number.isFinite(price) || !Number.isFinite(epoch)) {
+    return;
+  }
+
+  state.price = price;
+
+  const minute = Math.floor(epoch / 60) * 60;
+
+  if (!state.candle) {
+    state.candle = {
+      time: minute,
+      open: price,
+      high: price,
+      low: price,
+      close: price
+    };
+    renderMarkets();
+    return;
+  }
+
+  if (minute === state.candle.time) {
+    state.candle.high = Math.max(state.candle.high, price);
+    state.candle.low = Math.min(state.candle.low, price);
+    state.candle.close = price;
+    advancePosition(symbol, price, false);
+    renderMarkets();
+    return;
+  }
+
+  if (minute > state.candle.time) {
+    const closedCandle = { ...state.candle };
+
+    state.previous = state.candle;
+
+    state.candle = {
+      time: minute,
+      open: price,
+      high: price,
+      low: price,
+      close: price
+    };
+
+    advancePosition(symbol, price, true);
+    checkSignal(symbol, closedCandle, state.previousBeforeLast);
+    state.previousBeforeLast = closedCandle;
+
+    renderMarkets();
+  }
+}
+
+function checkSignal(symbol, current, older) {
+  const state = marketState[symbol];
+
+  if (!older) return;
+
+  const today = new Date().toISOString().slice(0, 10);
+
+  if (state.day !== today) {
+    state.day = today;
+    state.signalsToday = 0;
+  }
+
+  const maxSignals = Math.min(
+    3,
+    Math.max(1, Number(document.getElementById("maxSignals")?.value || 3))
+  );
+
+  if (state.signalsToday >= maxSignals) return;
+
+  const previousBullish = older.close > older.open;
+  const previousBearish = older.close < older.open;
+  const currentBullish = current.close > current.open;
+  const currentBearish = current.close < current.open;
+
+  const buySignal =
+    previousBearish &&
+    currentBullish &&
+    current.low < older.low;
+
+  const sellSignal =
+    previousBullish &&
+    currentBearish &&
+    current.high > older.high;
+
+  if (!buySignal && !sellSignal) return;
+
+  const direction = buySignal ? "RISE" : "FALL";
+
+  state.signalsToday++;
+  state.pendingLegs = 2;
+
+  addSignal(symbol, direction, current.close);
+}
+
+function getStake() {
+  const value = Number(document.getElementById("stake")?.value || 1);
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+function advancePosition(symbol, price, newMinute) {
+  const state = marketState[symbol];
+
+  if (!newMinute) return;
+
+  if (state.activePosition) {
+    const position = state.activePosition;
+    position.exit = price;
+    position.result = position.direction === "RISE"
+      ? price > position.entry ? "WIN" : price < position.entry ? "LOSS" : "DRAW"
+      : price < position.entry ? "WIN" : price > position.entry ? "LOSS" : "DRAW";
+
+    positionHistory.unshift(position);
+    if (positionHistory.length > 30) positionHistory.pop();
+
+    state.activePosition = null;
+    renderPositions();
+  }
+
+  if (state.pendingLegs > 0) {
+    state.activePosition = {
+      market: symbol,
+      direction: state.lastDirection,
+      leg: 3 - state.pendingLegs,
+      stake: getStake(),
+      entry: price,
+      exit: null,
+      result: "OPEN",
+      time: new Date().toLocaleTimeString()
+    };
+
+    state.pendingLegs--;
+    renderPositions();
+  }
+}
+
+function addSignal(symbol, direction, price) {
+  const state = marketState[symbol];
+  state.lastDirection = direction;
+
+  const item = {
+    market: MARKETS.find(m => m.symbol === symbol).name,
+    direction,
+    price,
+    time: new Date().toLocaleTimeString()
+  };
+
+  signalHistory.unshift(item);
+  if (signalHistory.length > 30) signalHistory.pop();
+
+  renderSignals();
+}
+
+function renderMarkets() {
+  const container = document.getElementById("markets");
+  if (!container) return;
+
+  container.innerHTML = MARKETS.map(market => {
+    const state = marketState[market.symbol];
+
+    return `
+      <div class="market-card">
+        <h3>${market.name}</h3>
+        <p>Symbol: ${market.symbol}</p>
+        <p>Price: ${state.price === null ? "Waiting..." : state.price}</p>
+        <p>Signals today: ${state.signalsToday}</p>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderSignals() {
+  const container = document.getElementById("signals");
+  if (!container) return;
+
+  if (signalHistory.length === 0) {
+    container.innerHTML = "<p>No signals yet.</p>";
+    return;
+  }
+
+  container.innerHTML = signalHistory.map(signal => `
+    <div class="signal-item">
+      <strong>${signal.market}</strong>
+      <span class="${signal.direction === "RISE" ? "buy" : "sell"}">
+        ${signal.direction}
+      </span>
+      <p>Signal price: ${signal.price}</p>
+      <p>${signal.time}</p>
+    </div>
+  `).join("");
+}
+
+function renderPositions() {
+  const container = document.getElementById("positions");
+  if (!container) return;
+
+  const items = [];
+
+  MARKETS.forEach(market => {
+    const position = marketState[market.symbol].activePosition;
+    if (position) items.push(position);
+  });
+
+  if (items.length === 0 && positionHistory.length === 0) {
+    container.innerHTML = "<p>No positions yet.</p>";
+    return;
+  }
+
+  const all = [
+    ...items.map(p => ({ ...p, result: "OPEN" })),
+    ...positionHistory
+  ];
+
+  container.innerHTML = all.slice(0, 20).map(position => `
+    <div class="position-item">
+      <strong>${position.market}</strong>
+      <p>${position.direction} — Leg ${position.leg}</p>
+      <p>Stake: ${position.stake}</p>
+      <p>Entry: ${position.entry}</p>
+      <p>Exit: ${position.exit ?? "Waiting"}</p>
+      <p>Result: ${position.result}</p>
+    </div>
+  `).join("");
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  renderMarkets();
+  renderSignals();
+  renderPositions();
+  connect();
 });
-
-document.getElementById("stakeMode").dispatchEvent(
-  new Event("change")
-);
-
-connect();
