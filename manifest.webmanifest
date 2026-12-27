@@ -1,0 +1,10 @@
+
+{
+  "name": "TWN TRADER",
+  "short_name": "TWN TRADER",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#101827",
+  "description": "TradingWithNevile Deriv Rise and Fall Trading Platform"
+}
