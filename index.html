@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101827"><title>TWN TRADER | TradingWithNevile</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar"><div class="brand-mark">TWN</div><div><strong>TWN TRADER</strong><small>TRADINGWITHNEVILE</small></div><span class="mode">PHASE 1 · PUBLIC DATA</span></header>
+<main>
+<section class="hero"><div><p class="eyebrow">DERIV RISE & FALL</p><h1>Trading dashboard</h1><p class="muted">Live public market monitoring · no trading enabled</p></div><div id="connection" class="connection"><span class="dot"></span> Connecting…</div></section>
+<section class="notice"><strong>Demo-safe build:</strong> This version reads public prices only. It cannot log in, buy contracts, or access your account. It never asks for your password or API token.</section>
+<section class="section-head"><div><h2>Selected markets</h2><p class="muted">Live symbols are discovered from Deriv, not assumed.</p></div><span class="count">5 MARKETS</span></section>
+<section id="markets" class="market-grid" aria-live="polite"></section>
+<section class="panel"><div class="section-head compact"><div><h2>Analysis settings</h2><p class="muted">Configuration only; signal engine comes next</p></div><span class="tag">NO ORDERS</span></div>
+<div class="settings-grid">
+<label>Analysis timeframe<select id="timeframe"><option value="ticks">Ticks</option><option value="60">1 minute</option><option value="300">5 minutes</option><option value="900">15 minutes</option><option value="3600">1 hour</option><option value="14400">4 hours</option></select></label>
+<label>Stake method<select id="stakeMode"><option>Fixed stake</option><option>Percentage of balance</option></select></label>
+<label>Fixed stake (planning only)<input type="number" id="fixedStake" min="0.35" step="0.01" value="1.00"></label>
+<label>Risk per trade (%)<input type="number" id="riskPct" min="0.1" max="1" step="0.1" value="0.5"></label>
+</div><p class="hint">These values are not sent to Deriv. Contract minimums and limits will be checked from live proposal responses before demo execution is implemented.</p></section>
+<section class="panel"><h2>Next engineering modules</h2><div class="module-list">
+<div><b>Trend</b><span>EMA alignment and market structure</span><em>Next</em></div>
+<div><b>Momentum</b><span>RSI and rate-of-change confirmation</span><em>Planned</em></div>
+<div><b>Volatility</b><span>ATR and range filter</span><em>Planned</em></div>
+<div><b>Signal score</b><span>Weighted confirmations and no-trade threshold</span><em>Planned</em></div>
+<div><b>Risk manager</b><span>Daily loss stop, loss-streak pause, trade caps</span><em>Planned</em></div>
+</div></section>
+<section class="panel"><h2>Build status</h2><ol class="steps"><li class="done">Requirements and five indices selected</li><li class="done">Responsive dashboard</li><li class="active">Public live tick connection and symbol discovery</li><li>Historical candles and timeframe aggregation</li><li>Backtesting and signal validation</li><li>Secure demo OAuth and demo-only execution</li><li>Android packaging and production hardening</li></ol></section>
+</main><footer>TradingWithNevile · TWN TRADER · Market data can move quickly. No profitability is guaranteed.</footer>
+<script src="app.js"></script>
+</body></html>
