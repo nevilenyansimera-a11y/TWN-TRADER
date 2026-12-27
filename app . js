@@ -1,0 +1,154 @@
+
+const ENDPOINT = "wss://api.derivws.com/trading/v1/options/ws/public";
+
+const targets = [
+  { label: "Volatility 10 Index", aliases: ["volatility 10 index", "volatility 10"] },
+  { label: "Volatility 25 Index", aliases: ["volatility 25 index", "volatility 25"] },
+  { label: "Volatility 50 Index", aliases: ["volatility 50 index", "volatility 50"] },
+  { label: "Volatility 75 Index", aliases: ["volatility 75 index", "volatility 75"] },
+  { label: "Volatility 100 Index", aliases: ["volatility 100 index", "volatility 100"] }
+];
+
+const marketRoot = document.getElementById("markets");
+const connection = document.getElementById("connection");
+const cards = new Map();
+
+function setConnection(message, color = "#f4bd58") {
+  connection.innerHTML =
+    `<span class="dot" style="background:${color}"></span>${message}`;
+}
+
+targets.forEach(target => {
+  const card = document.createElement("article");
+  card.className = "market-card";
+  card.innerHTML = `
+    <strong>${target.label}</strong>
+    <small class="symbol">Discovering symbol...</small>
+    <div class="price">—</div>
+    <span class="market-status">Waiting for feed</span>
+  `;
+  marketRoot.appendChild(card);
+  cards.set(target.label, { card, target, symbol: null });
+});
+
+let ws;
+let retryTimer;
+
+function connect() {
+  clearTimeout(retryTimer);
+  setConnection("Connecting to Deriv...");
+
+  try {
+    ws = new WebSocket(ENDPOINT);
+  } catch (error) {
+    setConnection("Connection unavailable", "#ff7777");
+    retryTimer = setTimeout(connect, 5000);
+    return;
+  }
+
+  ws.onopen = () => {
+    setConnection("Connected · discovering markets", "#32d296");
+    ws.send(JSON.stringify({
+      active_symbols: "brief",
+      req_id: 1
+    }));
+  };
+
+  ws.onmessage = event => {
+    let data;
+
+    try {
+      data = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+
+    if (data.error) {
+      setConnection("API error: " + data.error.message, "#ff7777");
+      return;
+    }
+
+    if (
+      data.msg_type === "active_symbols" &&
+      Array.isArray(data.active_symbols)
+    ) {
+      const symbols = data.active_symbols;
+
+      for (const entry of cards.values()) {
+        const found = symbols.find(item => {
+          const name = String(
+            item.display_name || item.market_display_name || ""
+          ).toLowerCase();
+
+          return entry.target.aliases.some(alias => name === alias);
+        });
+
+        if (!found) {
+          entry.card.querySelector(".symbol").textContent =
+            "Symbol not found in API response";
+          entry.card.querySelector(".market-status").textContent =
+            "Check available market names";
+          continue;
+        }
+
+        entry.symbol = found;
+
+        entry.card.querySelector(".symbol").textContent =
+          "API symbol: " + found.symbol;
+
+        entry.card.querySelector(".market-status").textContent =
+          "Subscribing...";
+
+        ws.send(JSON.stringify({
+          ticks: found.symbol,
+          subscribe: 1
+        }));
+      }
+    }
+
+    if (data.msg_type === "tick" && data.tick) {
+      for (const entry of cards.values()) {
+        if (entry.symbol?.symbol === data.tick.symbol) {
+          const quote = Number(data.tick.quote);
+
+          entry.card.querySelector(".price").textContent =
+            Number.isFinite(quote)
+              ? quote.toLocaleString(undefined, {
+                  maximumFractionDigits:
+                    entry.symbol.display_decimals ?? 5
+                })
+              : "—";
+
+          entry.card.querySelector(".market-status").textContent =
+            "Live · " +
+            new Date(Number(data.tick.epoch) * 1000).toLocaleTimeString();
+        }
+      }
+
+      setConnection("Live public market feed", "#32d296");
+    }
+  };
+
+  ws.onerror = () => {
+    setConnection("Connection error · retrying", "#ff7777");
+  };
+
+  ws.onclose = () => {
+    setConnection("Disconnected · reconnecting");
+    retryTimer = setTimeout(connect, 4000);
+  };
+}
+
+// Stake configuration only; no orders are placed.
+document.getElementById("stakeMode").addEventListener("change", event => {
+  const percentage = event.target.value === "Percentage of balance";
+
+  document.getElementById("riskPct").disabled = !percentage;
+  document.getElementById("fixedStake").disabled = percentage;
+});
+
+document.getElementById("stakeMode").dispatchEvent(
+  new Event("change")
+);
+
+connect();
